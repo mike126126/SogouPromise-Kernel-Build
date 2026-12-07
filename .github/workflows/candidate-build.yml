@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - '.github/workflows/candidate-build.yml'
+      - 'tools/dwarf_layout.py'
 permissions:
   contents: read
 concurrency:
@@ -173,3 +174,30 @@ jobs:
             printf 'Exported symbol rows: %s\n' "$(wc -l < "$out/Module.symvers")"
             echo 'Not proof of vendor ABI compatibility; no device access, flash, or artifact upload.'
           } | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Report public candidate ABI diagnostics
+        shell: bash
+        run: |
+          set -euo pipefail
+          export LC_ALL=C
+          out="$RUNNER_TEMP/build"
+          diag="$RUNNER_TEMP/diagnostic-tools"
+          git init -q "$diag"
+          git -C "$diag" fetch --depth=1 https://github.com/mike126126/SogouPromise-Kernel-Build.git "$GITHUB_SHA"
+          git -C "$diag" checkout --quiet --detach FETCH_HEAD
+          test "$(git -C "$diag" rev-parse HEAD)" = "$GITHUB_SHA"
+          mod="$out/drivers/bluetooth/hci_uart.ko"
+          test -s "$mod"
+          echo '### Candidate module metadata'
+          sha256sum "$mod"
+          readelf -h "$mod" | grep -E 'Class:|Data:|Type:|Machine:'
+          readelf -p .modinfo "$mod" | grep 'vermagic='
+          readelf -SW "$mod" | grep -E '\.gnu\.linkonce\.this_module|__versions'
+          readelf -rW "$mod" | awk "/Relocation section '.rela.gnu.linkonce.this_module'/{flag=1;next} /^Relocation section/{flag=0} flag && /init_module|cleanup_module/{print}"
+          echo '### Selected public USB/ALSA exports from genuine Module.symvers'
+          awk '$2 ~ /^(usb_function_register|usb_function_unregister|usb_get_function_instance|usb_ep_autoconfig|usb_assign_descriptors|config_ep_by_speed|snd_card_new|snd_pcm_new|snd_pcm_period_elapsed)$/ {print "CANDIDATE_EXPORT_V1 " $0}' "$out/Module.symvers"
+          echo '### Candidate configuration'
+          grep -E '^(((# )?CONFIG_(USB_CONFIGFS|USB_F_UAC2|USB_CONFIGFS_F_UAC2|USB_LIBCOMPOSITE|SND|SND_PCM))=|# CONFIG_(USB_CONFIGFS|USB_F_UAC2|USB_CONFIGFS_F_UAC2|USB_LIBCOMPOSITE|SND|SND_PCM) is not set)' "$out/.config" || true
+          echo '### Candidate DWARF diagnostics'
+          python3 "$diag/tools/dwarf_layout.py" "$mod"
+          echo 'Diagnostic report only; compare original evidence offline.'
