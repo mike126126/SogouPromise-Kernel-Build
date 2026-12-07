@@ -6,6 +6,7 @@ on:
     paths:
       - '.github/workflows/candidate-build.yml'
       - 'tools/dwarf_layout.py'
+      - 'tools/usb_audio_report.py'
 permissions:
   contents: read
 concurrency:
@@ -155,6 +156,22 @@ jobs:
             F2FS_FS_POSIX_ACL=n
             XFS_POSIX_ACL=n
             CEPH_FS_POSIX_ACL=n
+            USB_CONFIGFS=y
+            USB_LIBCOMPOSITE=y
+            CONFIGFS_FS=y
+            USB_CONFIGFS_F_FS=y
+            USB_F_FS=y
+            USB_CONFIGFS_F_MTP=y
+            USB_F_MTP=y
+            USB_CONFIGFS_F_PTP=y
+            USB_F_PTP=y
+            USB_CONFIGFS_UEVENT=y
+            USB_AUDIO=n
+            USB_CONFIGFS_F_UAC1=n
+            USB_CONFIGFS_F_UAC2=n
+            USB_F_UAC1=n
+            USB_F_UAC2=n
+            USB_U_AUDIO=n
           FLAGS
           while IFS='=' read -r key value; do
             key="${key//[[:space:]]/}"
@@ -181,7 +198,7 @@ jobs:
           test "$failed" = 0
           release="$(mk -s kernelrelease | tail -n 1)"
           test "$release" = 4.4.143
-          printf 'Resolved 71 constraints; candidate release %s (not vendor ABI proof).\n' "$release" | tee -a "$GITHUB_STEP_SUMMARY"
+          printf 'Resolved 87 constraints; candidate release %s (not vendor ABI proof).\n' "$release" | tee -a "$GITHUB_STEP_SUMMARY"
           sha256sum "$out/.config" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Compile candidate kernel and modules
         shell: bash
@@ -228,3 +245,27 @@ jobs:
           echo '### Candidate DWARF diagnostics'
           python3 "$diag/tools/dwarf_layout.py" "$mod"
           echo 'Diagnostic report only; compare original evidence offline.'
+
+      - name: Compile isolated upstream UAC2 candidate modules and audit linkage
+        shell: bash
+        run: |
+          set -euo pipefail
+          export LC_ALL=C
+          src="$RUNNER_TEMP/kernel"
+          out="$RUNNER_TEMP/build"
+          diag="$RUNNER_TEMP/diagnostic-tools"
+          bundle="$RUNNER_TEMP/uac2-candidate"
+          mkdir "$bundle"
+          for f in f_uac2.c u_audio.c u_audio.h u_uac2.h; do
+            cp "$src/drivers/usb/gadget/function/$f" "$bundle/$f"
+            cmp "$src/drivers/usb/gadget/function/$f" "$bundle/$f"
+          done
+          printf '%s\n' 'obj-m := u_audio.o usb_f_uac2.o' 'usb_f_uac2-y := f_uac2.o' > "$bundle/Makefile"
+          test -s "$out/Module.symvers"
+          make -C "$src" O="$out" ARCH=arm64 CROSS_COMPILE="$CROSS_COMPILE" LOCALVERSION= \
+            HOSTCFLAGS="-Wall -Wmissing-prototypes -Wstrict-prototypes -O2 -fomit-frame-pointer -std=gnu89 -fcommon" \
+            M="$bundle" -j"$(nproc)" modules
+          test -s "$bundle/u_audio.ko"
+          test -s "$bundle/usb_f_uac2.ko"
+          python3 "$diag/tools/usb_audio_report.py" "$out" "$bundle" --nm "${CROSS_COMPILE}nm"
+          echo 'Public-source compile and diagnostic only; no device access, module load, or artifact upload.' | tee -a "$GITHUB_STEP_SUMMARY"
