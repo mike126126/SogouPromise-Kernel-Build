@@ -1,0 +1,173 @@
+name: RK3308 candidate kernel build
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/candidate-build.yml'
+permissions:
+  contents: read
+concurrency:
+  group: rk3308-candidate
+  cancel-in-progress: false
+jobs:
+  candidate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      KERNEL_COMMIT: 7ed61b60d17606756890fcab816f1789a7fabec6
+      ARCHIVE: gcc-linaro-6.3.1-2017.05-x86_64_aarch64-linux-gnu.tar.xz
+      ARM_BASE: https://developer.arm.com/-/cdn-downloads/permalink/legacy-linaro-gnu-toolchains/6.3-2017.05
+      # Observed from official HTTPS archive in the first preflight run.
+      # The separate official checksum file must also match before extraction.
+      TOOLCHAIN_SHA256: 26b45fdfb1656f94fa2b5117494f5d338b619c1f453ee3f3e1d84d79e90f2403
+      TOOLCHAIN_MD5: 75fbddfdfe9cd6a38947357ff3a35776
+    steps:
+      - name: Download and check compiler (no execution before both checks)
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          fetch() {
+            curl --fail --show-error --silent --location --proto '=https' --proto-redir '=https' \
+              --connect-timeout 30 --max-time 360 --retry 2 --max-filesize "$2" \
+              --output "$1" "$ARM_BASE/$1"
+          }
+          fetch "$ARCHIVE.asc" 16384
+          # Arm's historical .asc files contain MD5 checksums, not signatures.
+          # Parse exactly one expected filename; never execute checksum contents.
+          python3 - "$ARCHIVE" "$TOOLCHAIN_MD5" <<'PY'
+          import pathlib, re, sys
+          archive, expected = sys.argv[1:]
+          text = pathlib.Path(archive + ".asc").read_text().strip()
+          match = re.fullmatch(r"([0-9a-fA-F]{32})\s+\*?" + re.escape(archive), text)
+          if not match or match.group(1).lower() != expected:
+              raise SystemExit("FAIL: official checksum format or value differs")
+          print("Official legacy checksum matches first preflight fingerprint.")
+          PY
+          fetch "$ARCHIVE" 262144000
+          printf '%s  %s\n' "$TOOLCHAIN_SHA256" "$ARCHIVE" | sha256sum --check --strict
+          printf '%s  %s\n' "$TOOLCHAIN_MD5" "$ARCHIVE" | md5sum --check --strict
+          xz --test "$ARCHIVE"
+          mkdir toolchain
+          tar -xJf "$ARCHIVE" -C toolchain --no-same-owner --no-same-permissions
+          cross="$RUNNER_TEMP/toolchain/${ARCHIVE%.tar.xz}/bin/aarch64-linux-gnu-"
+          test "$("${cross}gcc" -dumpmachine)" = aarch64-linux-gnu
+          banner="$("${cross}gcc" --version | sed -n '1p')"
+          [[ "$banner" == *6.3.1*2017.05* ]]
+          printf 'CROSS_COMPILE=%s\n' "$cross" >> "$GITHUB_ENV"
+          printf 'Compiler: %s\n' "$banner" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Fetch pinned open-source kernel
+        shell: bash
+        run: |
+          set -euo pipefail
+          src="$RUNNER_TEMP/kernel"
+          git init -q "$src"
+          git -C "$src" fetch --depth=1 https://github.com/radxa/kernel.git "$KERNEL_COMMIT"
+          git -C "$src" checkout --quiet --detach FETCH_HEAD
+          test "$(git -C "$src" rev-parse HEAD)" = "$KERNEL_COMMIT"
+          test -z "$(git -C "$src" status --porcelain)"
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends build-essential bc bison flex libssl-dev libelf-dev libncurses-dev
+          df -h "$RUNNER_TEMP"
+      - name: Resolve candidate ARM64 configuration and check constraints
+        shell: bash
+        run: |
+          set -euo pipefail
+          src="$RUNNER_TEMP/kernel"
+          out="$RUNNER_TEMP/build"
+          mkdir "$out"
+          mk() { make -C "$src" O="$out" ARCH=arm64 CROSS_COMPILE="$CROSS_COMPILE" LOCALVERSION= HOSTCFLAGS="-Wall -Wmissing-prototypes -Wstrict-prototypes -O2 -fomit-frame-pointer -std=gnu89 -fcommon" "$@"; }
+          mk rk3308_linux_defconfig
+          # Experimental build profile; NOT a recovered vendor .config.
+          cat > "$RUNNER_TEMP/constraints" <<'FLAGS'
+            ARM64=y
+            SMP=y
+            PREEMPT=y
+            MODULES=y
+            MODULE_UNLOAD=y
+            MODVERSIONS=n
+            MODULE_SIG=n
+            SYSFS=y
+            MODULES_TREE_LOOKUP=y
+            GENERIC_BUG=y
+            KALLSYMS=y
+            JUMP_LABEL=y
+            UNUSED_SYMBOLS=n
+            TRACEPOINTS=n
+            TRACING=n
+            EVENT_TRACING=n
+            FTRACE_MCOUNT_RECORD=n
+            LIVEPATCH=n
+            CONSTRUCTORS=n
+            MUTEX_SPIN_ON_OWNER=y
+            DEBUG_MUTEXES=n
+            DEBUG_LOCK_ALLOC=n
+            LOCKDEP=n
+            TIMER_STATS=n
+            THREAD_INFO_IN_TASK=y
+            PREEMPT_RCU=y
+            CPU_FREQ_TIMES=y
+            SYSVIPC=y
+            RT_MUTEXES=y
+            BLOCK=y
+            CGROUPS=n
+            CGROUP_SCHED=n
+            SCHED_WALT=n
+            TASK_XACCT=n
+            CC_STACKPROTECTOR=n
+            PINCTRL=y
+            DMA_CMA=n
+            NUMA=n
+            GENERIC_MSI_IRQ=n
+            GENERIC_MSI_IRQ_DOMAIN=n
+            USB_GADGET=y
+            SND_PCM=y
+            CC_OPTIMIZE_FOR_SIZE=y
+            DEBUG_INFO=y
+          FLAGS
+          while IFS='=' read -r key value; do
+            key="${key//[[:space:]]/}"
+            [[ "$key" =~ ^[A-Z0-9_]+$ && "$value" =~ ^[yn]$ ]]
+            if [[ "$value" == y ]]; then
+              "$src/scripts/config" --file "$out/.config" --enable "$key"
+            else
+              "$src/scripts/config" --file "$out/.config" --disable "$key"
+            fi
+          done < "$RUNNER_TEMP/constraints"
+          "$src/scripts/config" --file "$out/.config" --set-str LOCALVERSION ''
+          "$src/scripts/config" --file "$out/.config" --disable LOCALVERSION_AUTO
+          mk olddefconfig
+          failed=0
+          while IFS='=' read -r key expected; do
+            key="${key//[[:space:]]/}"
+            actual="$(sed -n "s/^CONFIG_${key}=//p" "$out/.config")"
+            actual="${actual:-n}"
+            if [[ "$actual" != "$expected" ]]; then
+              printf 'Mismatch: CONFIG_%s = %s, expected %s\n' "$key" "$actual" "$expected"
+              failed=1
+            fi
+          done < "$RUNNER_TEMP/constraints"
+          test "$failed" = 0
+          release="$(mk -s kernelrelease | tail -n 1)"
+          test "$release" = 4.4.143
+          printf 'Resolved 44 constraints; candidate release %s (not vendor ABI proof).\n' "$release" | tee -a "$GITHUB_STEP_SUMMARY"
+          sha256sum "$out/.config" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Compile candidate kernel and modules
+        shell: bash
+        run: |
+          set -euo pipefail
+          src="$RUNNER_TEMP/kernel"
+          out="$RUNNER_TEMP/build"
+          make -C "$src" O="$out" ARCH=arm64 CROSS_COMPILE="$CROSS_COMPILE" LOCALVERSION= \
+            HOSTCFLAGS="-Wall -Wmissing-prototypes -Wstrict-prototypes -O2 -fomit-frame-pointer -std=gnu89 -fcommon" \
+            -j"$(nproc)" vmlinux modules
+          test -s "$out/vmlinux"
+          test -s "$out/Module.symvers"
+          readelf -h "$out/vmlinux" | grep -E 'Class:|Machine:'
+          {
+            echo '### Candidate compile completed'
+            sha256sum "$out/vmlinux" "$out/Module.symvers" "$out/.config"
+            printf 'Exported symbol rows: %s\n' "$(wc -l < "$out/Module.symvers")"
+            echo 'Not proof of vendor ABI compatibility; no device access, flash, or artifact upload.'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
