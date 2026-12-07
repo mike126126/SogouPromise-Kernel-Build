@@ -84,6 +84,8 @@ jobs:
           mk() { make -C "$src" O="$out" ARCH=arm64 CROSS_COMPILE="$CROSS_COMPILE" LOCALVERSION= HOSTCFLAGS="-Wall -Wmissing-prototypes -Wstrict-prototypes -O2 -fomit-frame-pointer -std=gnu89 -fcommon" "$@"; }
           mk rk3308_linux_defconfig
           # Experimental build profile; NOT a recovered vendor .config.
+          # ConfigFS and legacy gadget drivers occupy a tristate choice.
+          # Disable all legacy choices before resolving the built-in ConfigFS candidate.
           cat > "$RUNNER_TEMP/constraints" <<'FLAGS'
             ARM64=y
             SMP=y
@@ -167,6 +169,23 @@ jobs:
             USB_F_PTP=y
             USB_CONFIGFS_UEVENT=y
             USB_AUDIO=n
+            USB_ZERO=n
+            USB_ETH=n
+            USB_G_NCM=n
+            USB_GADGETFS=n
+            USB_FUNCTIONFS=n
+            USB_MASS_STORAGE=n
+            USB_GADGET_TARGET=n
+            USB_G_SERIAL=n
+            USB_MIDI_GADGET=n
+            USB_G_PRINTER=n
+            USB_CDC_COMPOSITE=n
+            USB_G_NOKIA=n
+            USB_G_ACM_MS=n
+            USB_G_MULTI=n
+            USB_G_HID=n
+            USB_G_DBGP=n
+            USB_G_WEBCAM=n
             USB_CONFIGFS_F_UAC1=n
             USB_CONFIGFS_F_UAC2=n
             USB_F_UAC1=n
@@ -198,7 +217,7 @@ jobs:
           test "$failed" = 0
           release="$(mk -s kernelrelease | tail -n 1)"
           test "$release" = 4.4.143
-          printf 'Resolved 87 constraints; candidate release %s (not vendor ABI proof).\n' "$release" | tee -a "$GITHUB_STEP_SUMMARY"
+          printf 'Resolved 104 constraints; candidate release %s (not vendor ABI proof).\n' "$release" | tee -a "$GITHUB_STEP_SUMMARY"
           sha256sum "$out/.config" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Compile candidate kernel and modules
         shell: bash
