@@ -128,6 +128,33 @@ jobs:
             SND_PCM=y
             CC_OPTIMIZE_FOR_SIZE=y
             DEBUG_INFO=y
+            TASK_DELAY_ACCT=n
+            SCHEDSTATS=n
+            LATENCYTOP=n
+            SCHED_INFO=n
+            DETECT_HUNG_TASK=n
+            BCACHE=n
+            NETFILTER=n
+            NF_CONNTRACK=n
+            BRIDGE_NETFILTER=n
+            IPV6_SIT=n
+            IPV6_NDISC_NODETYPE=n
+            NET_SCHED=n
+            NETWORK_SECMARK=n
+            SECURITY=n
+            FS_POSIX_ACL=n
+            EXT2_FS_POSIX_ACL=n
+            EXT3_FS_POSIX_ACL=n
+            EXT4_FS_POSIX_ACL=n
+            BTRFS_FS_POSIX_ACL=n
+            TMPFS_POSIX_ACL=n
+            NFS_V3_ACL=n
+            NFSD_V2_ACL=n
+            NFSD_V3_ACL=n
+            NFSD_V4=n
+            F2FS_FS_POSIX_ACL=n
+            XFS_POSIX_ACL=n
+            CEPH_FS_POSIX_ACL=n
           FLAGS
           while IFS='=' read -r key value; do
             key="${key//[[:space:]]/}"
@@ -154,7 +181,7 @@ jobs:
           test "$failed" = 0
           release="$(mk -s kernelrelease | tail -n 1)"
           test "$release" = 4.4.143
-          printf 'Resolved 44 constraints; candidate release %s (not vendor ABI proof).\n' "$release" | tee -a "$GITHUB_STEP_SUMMARY"
+          printf 'Resolved 71 constraints; candidate release %s (not vendor ABI proof).\n' "$release" | tee -a "$GITHUB_STEP_SUMMARY"
           sha256sum "$out/.config" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Compile candidate kernel and modules
         shell: bash
