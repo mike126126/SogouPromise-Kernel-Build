@@ -52,9 +52,11 @@ jobs:
           mkdir toolchain
           tar -xJf "$ARCHIVE" -C toolchain --no-same-owner --no-same-permissions
           cross="$RUNNER_TEMP/toolchain/${ARCHIVE%.tar.xz}/bin/aarch64-linux-gnu-"
-          test "$("${cross}gcc" -dumpmachine)" = aarch64-linux-gnu
+          machine="$("${cross}gcc" -dumpmachine)"
           banner="$("${cross}gcc" --version | sed -n '1p')"
-          [[ "$banner" == *6.3.1*2017.05* ]]
+          printf 'Target: %s\nCompiler banner: %s\n' "$machine" "$banner"
+          test "$machine" = aarch64-linux-gnu
+          [[ "$banner" == *6.3.1* && "$banner" == *2017.05* ]]
           printf 'CROSS_COMPILE=%s\n' "$cross" >> "$GITHUB_ENV"
           printf 'Compiler: %s\n' "$banner" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Fetch pinned open-source kernel
