@@ -7,6 +7,7 @@ on:
       - '.github/workflows/candidate-build.yml'
       - 'tools/dwarf_layout.py'
       - 'tools/usb_audio_report.py'
+      - 'tools/uac_member_report.py'
 permissions:
   contents: read
 concurrency:
@@ -128,6 +129,8 @@ jobs:
             GENERIC_MSI_IRQ=n
             GENERIC_MSI_IRQ_DOMAIN=n
             USB_GADGET=y
+            USB_OTG=n
+            SND_DYNAMIC_MINORS=n
             SND_PCM=y
             CC_OPTIMIZE_FOR_SIZE=y
             DEBUG_INFO=y
@@ -217,7 +220,7 @@ jobs:
           test "$failed" = 0
           release="$(mk -s kernelrelease | tail -n 1)"
           test "$release" = 4.4.143
-          printf 'Resolved 104 constraints; candidate release %s (not vendor ABI proof).\n' "$release" | tee -a "$GITHUB_STEP_SUMMARY"
+          printf 'Resolved 106 constraints; candidate release %s (not vendor ABI proof).\n' "$release" | tee -a "$GITHUB_STEP_SUMMARY"
           sha256sum "$out/.config" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Compile candidate kernel and modules
         shell: bash
@@ -287,4 +290,5 @@ jobs:
           test -s "$bundle/u_audio.ko"
           test -s "$bundle/usb_f_uac2.ko"
           python3 "$diag/tools/usb_audio_report.py" "$out" "$bundle" --nm "${CROSS_COMPILE}nm"
+          python3 "$diag/tools/uac_member_report.py" "$out" "$bundle" --nm "${CROSS_COMPILE}nm"
           echo 'Public-source compile and diagnostic only; no device access, module load, or artifact upload.' | tee -a "$GITHUB_STEP_SUMMARY"
