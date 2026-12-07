@@ -1,0 +1,51 @@
+name: Kernel source and toolchain preflight
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/preflight.yml'
+permissions:
+  contents: read
+concurrency:
+  group: rk3308-preflight
+  cancel-in-progress: false
+jobs:
+  preflight:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      KERNEL_COMMIT: 7ed61b60d17606756890fcab816f1789a7fabec6
+      ARCHIVE: gcc-linaro-6.3.1-2017.05-x86_64_aarch64-linux-gnu.tar.xz
+      ARM_BASE: https://developer.arm.com/-/cdn-downloads/permalink/legacy-linaro-gnu-toolchains/6.3-2017.05
+    steps:
+      - name: Fetch and confirm pinned public kernel source
+        shell: bash
+        run: |
+          set -euo pipefail
+          src="$RUNNER_TEMP/kernel"
+          git init -q "$src"
+          git -C "$src" fetch --depth=1 https://github.com/radxa/kernel.git "$KERNEL_COMMIT"
+          git -C "$src" checkout --quiet --detach FETCH_HEAD
+          test "$(git -C "$src" rev-parse HEAD)" = "$KERNEL_COMMIT"
+          version="$(awk '/^VERSION = / {v=$3} /^PATCHLEVEL = / {p=$3} /^SUBLEVEL = / {s=$3} END {print v "." p "." s}' "$src/Makefile")"
+          test "$version" = "4.4.143"
+          test -f "$src/arch/arm64/configs/rk3308_linux_defconfig"
+          printf 'Pinned candidate: %s, Linux %s\n' "$KERNEL_COMMIT" "$version" | tee -a "$GITHUB_STEP_SUMMARY"
+          df -h "$RUNNER_TEMP"
+      - name: Fetch and fingerprint Arm legacy compiler archive (do not execute)
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/$ARCHIVE"
+          curl --fail --show-error --silent --location --proto '=https' --proto-redir '=https' \
+            --connect-timeout 30 --max-time 360 --retry 2 --max-filesize 262144000 \
+            --output "$archive" --write-out 'Effective URL: %{url_effective}\n' "$ARM_BASE/$ARCHIVE"
+          xz --test "$archive"
+          {
+            echo '### Historical compiler archive (observed, not a reviewed pin)'
+            printf 'Archive size: %s bytes\n' "$(stat -c %s "$archive")"
+            sha256sum "$archive" | awk '{print "SHA-256: " $1}'
+            md5sum "$archive" | awk '{print "MD5: " $1}'
+            echo 'No archive extraction or executable invocation was performed.'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
