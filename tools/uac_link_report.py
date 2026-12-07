@@ -102,17 +102,65 @@ def collect(path, table):
             "symbols": {str(addr): table.get(addr, []) for addr in sorted(selected)}}
 
 
-def emit(obj):
+def page_contents(path, pages):
+    """Read bounded file-backed candidate bytes only from ADRP referenced pages.
+
+    Includes .rodata and compiler jump tables without assuming an ELF symbol.
+    BSS/unmapped intervals are NOT synthesized. No vendor data is an input.
+    """
+    if len(pages) > 64 or any(p % 4096 for p in pages):
+        raise ValueError("candidate page report exceeds bound")
+    file_size = path.stat().st_size
+    result = {}
+    with path.open("rb") as f:
+        hdr = f.read(64)
+        if hdr[:6] != b"\x7fELF\x02\x01" or struct.unpack_from("<H",hdr,18)[0] != 183:
+            raise ValueError("incorrect AArch64 ELF identity")
+        phoff = struct.unpack_from("<Q",hdr,32)[0]
+        entsize,count = struct.unpack_from("<HH",hdr,54)
+        if entsize != 56 or not 0 < count < 1000 or phoff+entsize*count > file_size:
+            raise ValueError("invalid program headers")
+        f.seek(phoff)
+        loads=[]
+        for _ in range(count):
+            typ,flg,off,va,pa,filesz,memsz,align=struct.unpack("<IIQQQQQQ",f.read(56))
+            if typ==1:
+                if off+filesz>file_size or filesz>memsz:
+                    raise ValueError("invalid file-backed load range")
+                loads.append((va,off,filesz))
+        for page in pages:
+            records=[]
+            for va,off,filesz in loads:
+                start,end=max(page,va),min(page+4096,va+filesz)
+                if start>=end:
+                    continue
+                f.seek(off+start-va)
+                data=f.read(end-start)
+                if len(data)!=end-start:
+                    raise ValueError("short page read")
+                records.append([start-page,base64.b64encode(data).decode()])
+            records.sort()
+            last=0
+            for offset,encoded in records:
+                size=len(base64.b64decode(encoded,validate=True))
+                if offset<last or offset+size>4096:
+                    raise ValueError("overlapping page range")
+                last=offset+size
+            result[str(page)]=records
+    return result
+
+
+def emit(obj, prefix='UAC_LINK'):
     data = json.dumps(obj, separators=(",", ":"), sort_keys=True).encode()
     if len(data) > 2*1024*1024:
         raise ValueError("link report too large")
     enc = base64.b64encode(zlib.compress(data, 9)).decode()
     chunks = [enc[i:i+1800] for i in range(0,len(enc),1800)]
-    if len(chunks) > 128:
+    if len(chunks) > (128 if prefix=='UAC_LINK' else 256):
         raise ValueError("link report too many chunks")
-    print("UAC_LINK_META_V1", len(data), hashlib.sha256(data).hexdigest(), len(chunks))
+    print(prefix+"_META_V1", len(data), hashlib.sha256(data).hexdigest(), len(chunks))
     for i, chunk in enumerate(chunks, 1):
-        print("UAC_LINK_DATA_V1", f"{i}/{len(chunks)}", chunk)
+        print(prefix+"_DATA_V1", f"{i}/{len(chunks)}", chunk)
 
 
 def main():
@@ -122,7 +170,9 @@ def main():
     a = p.parse_args()
     path = a.kernel / "vmlinux"
     table = parse_nm(subprocess.check_output([a.nm, "-n", "-S", "--defined-only", str(path)], text=True).splitlines())
-    emit(collect(path, table))
+    report=collect(path, table)
+    emit(report)
+    emit({"functions":report["functions"],"pages":page_contents(path,report["pages"])}, "UAC_PAGE")
 
 
 if __name__ == "__main__":
